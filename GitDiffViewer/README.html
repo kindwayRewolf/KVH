@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Git Diff Viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Noto+Sans+TC:wght@400;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #1a1b2e; --surface: #232440; --text: #e8e8f0; --muted: #9090b0;
+  --accent: #6c8cff; --accent2: #50d0a0; --border: #3a3b5a;
+  --code-bg: #1e1f35; --badge-bg: #2d2e4a; --card-bg: #282944;
+  --add-bg: #1a3a2a; --del-bg: #3a1a1a; --hunk-bg: #2a2a4a;
+  --sidebar-bg: #16172a; --sidebar-text: #b0b0d0;
+}
+[data-theme="dracula"] {
+  --bg: #282a36; --surface: #2d2f3d; --text: #f8f8f2; --muted: #8a8aa0;
+  --accent: #bd93f9; --accent2: #50fa7b; --border: #44475a;
+  --code-bg: #21222c; --badge-bg: #383a4c; --card-bg: #30324a;
+  --add-bg: #1a3a2a; --del-bg: #3a1a1a; --hunk-bg: #2f2a4a;
+  --sidebar-bg: #1e1f2e; --sidebar-text: #c0c0e0;
+}
+[data-theme="nord"] {
+  --bg: #2e3440; --surface: #3b4252; --text: #eceff4; --muted: #81a1c1;
+  --accent: #88c0d0; --accent2: #a3be8c; --border: #4c566a;
+  --code-bg: #272c36; --badge-bg: #3b4252; --card-bg: #353b49;
+  --add-bg: #2a3a2a; --del-bg: #3a2a2a; --hunk-bg: #2e3a4a;
+  --sidebar-bg: #242933; --sidebar-text: #a0b0c0;
+}
+[data-theme="paper"] {
+  --bg: #fafafa; --surface: #ffffff; --text: #2a2a2a; --muted: #707070;
+  --accent: #3060c0; --accent2: #208050; --border: #e0e0e0;
+  --code-bg: #f4f4f4; --badge-bg: #eaeaea; --card-bg: #ffffff;
+  --add-bg: #e6ffe6; --del-bg: #ffe6e6; --hunk-bg: #f0f0ff;
+  --sidebar-bg: #f0f0f0; --sidebar-text: #505050;
+}
+[data-theme="solarized"] {
+  --bg: #fdf6e3; --surface: #eee8d5; --text: #586e75; --muted: #93a1a1;
+  --accent: #268bd2; --accent2: #859900; --border: #d6ccb0;
+  --code-bg: #eee8d5; --badge-bg: #e8e0c8; --card-bg: #fdf6e3;
+  --add-bg: #e8f5e8; --del-bg: #f5e8e8; --hunk-bg: #e8e8f5;
+  --sidebar-bg: #e8e0c8; --sidebar-text: #657b83;
+}
+[data-theme="latte"] {
+  --bg: #eff1f5; --surface: #ffffff; --text: #4c4f69; --muted: #7c7f93;
+  --accent: #7287fd; --accent2: #40a02b; --border: #dce0e8;
+  --code-bg: #e6e9ef; --badge-bg: #dce0e8; --card-bg: #ffffff;
+  --add-bg: #e8fbe8; --del-bg: #fbe8e8; --hunk-bg: #e8e8fb;
+  --sidebar-bg: #e6e9ef; --sidebar-text: #5c5f77;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: 'Noto Sans TC', sans-serif;
+  background: var(--bg); color: var(--text);
+  line-height: 1.7; display: flex; min-height: 100vh;
+}
+code, pre { font-family: 'JetBrains Mono', monospace; }
+h1, h2, h3 { font-family: 'Syne', sans-serif; }
+
+/* Sidebar */
+.sidebar {
+  position: fixed; left: 0; top: 0; bottom: 0; width: 260px;
+  background: var(--sidebar-bg); border-right: 1px solid var(--border);
+  padding: 24px 16px; overflow-y: auto; z-index: 100;
+}
+.sidebar h2 { font-size: 14px; color: var(--accent); margin-bottom: 16px; letter-spacing: 1px; }
+.sidebar a {
+  display: block; padding: 6px 12px; margin: 2px 0; border-radius: 6px;
+  color: var(--sidebar-text); text-decoration: none; font-size: 13px; transition: all .2s;
+}
+.sidebar a:hover, .sidebar a.active { background: var(--border); color: var(--accent); }
+
+/* Controls */
+.top-controls {
+  position: fixed; top: 12px; right: 20px; z-index: 200;
+  display: flex; gap: 6px;
+}
+.top-controls button {
+  padding: 4px 10px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px;
+}
+.top-controls button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* Main content */
+.main { margin-left: 260px; padding: 40px 48px; flex: 1; max-width: 900px; }
+
+/* Hero */
+.hero { margin-bottom: 40px; }
+.hero h1 { font-size: 2.2em; margin-bottom: 8px; }
+.hero p { color: var(--muted); font-size: 1.1em; }
+.badges { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.badge {
+  display: inline-block; padding: 3px 10px; border-radius: 12px;
+  background: var(--badge-bg); color: var(--accent); font-size: 12px;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* Sections */
+section { margin-bottom: 48px; }
+.section-eyebrow { font-size: 11px; color: var(--accent); letter-spacing: 2px; margin-bottom: 4px; font-family: 'JetBrains Mono', monospace; }
+section h2 { font-size: 1.5em; margin-bottom: 16px; }
+
+/* Cards */
+.card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.card {
+  background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px; transition: transform .2s;
+}
+.card:hover { transform: translateY(-2px); }
+.card h4 { color: var(--accent); margin-bottom: 4px; font-size: 14px; }
+.card p { color: var(--muted); font-size: 13px; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+th { color: var(--accent); font-weight: 700; }
+td code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-size: 13px; }
+
+/* Code blocks */
+pre {
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px; overflow-x: auto; font-size: 13px; margin: 12px 0;
+}
+.pre-label {
+  display: inline-block; background: var(--badge-bg); color: var(--accent);
+  padding: 2px 8px; border-radius: 4px 4px 0 0; font-size: 11px; margin-bottom: -1px;
+}
+
+/* Steps */
+.step-list { counter-reset: step; }
+.step {
+  position: relative; padding-left: 48px; margin-bottom: 20px;
+}
+.step::before {
+  counter-increment: step; content: counter(step);
+  position: absolute; left: 0; top: 0; width: 32px; height: 32px;
+  background: var(--accent); color: #fff; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 14px;
+}
+.step h4 { margin-bottom: 4px; }
+.step p { color: var(--muted); font-size: 14px; }
+
+/* Callout */
+.callout {
+  border-left: 3px solid var(--accent); background: var(--card-bg);
+  padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 12px 0;
+}
+.callout.tip { border-color: var(--accent2); }
+
+/* Language toggle */
+.zh { display: none; }
+[data-lang="zh"] .zh { display: revert; }
+[data-lang="zh"] .en { display: none; }
+
+/* Responsive */
+@media (max-width: 860px) {
+  .sidebar { display: none; }
+  .main { margin-left: 0; padding: 20px; }
+}
+
+/* Twinkle badge */
+.twinkle {
+  position: fixed; bottom: 20px; left: 20px; z-index: 300;
+  background: linear-gradient(135deg, #d4a44c, #f0c060); color: #1a1a1a;
+  padding: 6px 14px; border-radius: 20px; font-size: 11px; font-weight: 700;
+  cursor: pointer; text-decoration: none; box-shadow: 0 2px 8px rgba(0,0,0,.3);
+}
+</style>
+</head>
+<body data-theme="midnight" data-lang="en">
+
+<!-- Sidebar -->
+<nav class="sidebar">
+  <h2>GIT DIFF VIEWER</h2>
+  <a href="#overview" class="active"><span class="en">Overview</span><span class="zh">概述</span></a>
+  <a href="#features"><span class="en">Features</span><span class="zh">功能</span></a>
+  <a href="#files"><span class="en">File Structure</span><span class="zh">檔案結構</span></a>
+  <a href="#quickstart"><span class="en">Quick Start</span><span class="zh">快速開始</span></a>
+  <a href="#build"><span class="en">Build</span><span class="zh">建置</span></a>
+  <a href="#how"><span class="en">How It Works</span><span class="zh">運作原理</span></a>
+  <a href="#license"><span class="en">License</span><span class="zh">授權</span></a>
+</nav>
+
+<!-- Top controls -->
+<div class="top-controls">
+  <button onclick="setLang('en')" id="btn-en" class="active">EN</button>
+  <button onclick="setLang('zh')" id="btn-zh">ZH</button>
+  <button onclick="cycleTheme()" id="btn-theme">Theme</button>
+</div>
+
+<!-- Main -->
+<div class="main">
+
+  <!-- Hero -->
+  <header class="hero" id="overview">
+    <h1>Git Diff Viewer</h1>
+    <p class="en">A Windows native side-by-side git diff viewer built with C and Win32 API.</p>
+    <p class="zh">Windows 原生左右對照 git diff 檢視器，以 C 語言搭配 Win32 API 建置。</p>
+    <div class="badges">
+      <span class="badge">C / Win32</span>
+      <span class="badge">v1.0.0</span>
+      <span class="badge">MIT</span>
+      <span class="badge">Drag &amp; Drop</span>
+    </div>
+  </header>
+
+  <!-- Features -->
+  <section id="features">
+    <div class="section-eyebrow">01</div>
+    <h2><span class="en">Features</span><span class="zh">功能特色</span></h2>
+    <div class="card-grid">
+      <div class="card">
+        <h4><span class="en">Side-by-Side</span><span class="zh">左右對照</span></h4>
+        <p><span class="en">Left (red) = deletions, Right (green) = additions</span><span class="zh">左側紅色 = 刪除，右側綠色 = 新增</span></p>
+      </div>
+      <div class="card">
+        <h4><span class="en">Drag &amp; Drop</span><span class="zh">拖放檔案</span></h4>
+        <p><span class="en">Drag .diff/.patch files directly onto the window</span><span class="zh">直接將 .diff/.patch 檔拖入視窗</span></p>
+      </div>
+      <div class="card">
+        <h4><span class="en">Paste &amp; Parse</span><span class="zh">貼上解析</span></h4>
+        <p><span class="en">Paste git diff output and click Parse diff</span><span class="zh">貼上 git diff 輸出後按 Parse diff</span></p>
+      </div>
+      <div class="card">
+        <h4><span class="en">Multi-File</span><span class="zh">多檔案</span></h4>
+        <p><span class="en">Handles diffs with multiple files separated by headers</span><span class="zh">支援包含多個檔案的 diff</span></p>
+      </div>
+      <div class="card">
+        <h4><span class="en">Hunk Headers</span><span class="zh">Hunk 標頭</span></h4>
+        <p><span class="en">@@ ... @@ shown with line numbers</span><span class="zh">顯示 @@ ... @@ 及對應行號</span></p>
+      </div>
+      <div class="card">
+        <h4><span class="en">Flicker-Free</span><span class="zh">無閃爍</span></h4>
+        <p><span class="en">Double-buffered GDI painting for smooth rendering</span><span class="zh">雙緩衝 GDI 繪製，畫面流暢</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- File Structure -->
+  <section id="files">
+    <div class="section-eyebrow">02</div>
+    <h2><span class="en">File Structure</span><span class="zh">檔案結構</span></h2>
+    <table>
+      <tr><th><span class="en">File</span><span class="zh">檔案</span></th><th><span class="en">Description</span><span class="zh">說明</span></th></tr>
+      <tr><td><code>main.c</code></td><td><span class="en">Win32 GUI application source</span><span class="zh">Win32 GUI 應用程式原始碼</span></td></tr>
+      <tr><td><code>GitDiffViewer.rc</code></td><td><span class="en">Resource script (icon + version)</span><span class="zh">資源腳本 (圖示 + 版本)</span></td></tr>
+      <tr><td><code>GitDiffViewer.ico</code></td><td><span class="en">Application icon</span><span class="zh">應用程式圖示</span></td></tr>
+      <tr><td><code>build.bat</code></td><td><span class="en">One-click build (auto-detects VS)</span><span class="zh">一鍵建置 (自動偵測 VS)</span></td></tr>
+      <tr><td><code>CMakeLists.txt</code></td><td><span class="en">CMake configuration</span><span class="zh">CMake 設定</span></td></tr>
+    </table>
+  </section>
+
+  <!-- Quick Start -->
+  <section id="quickstart">
+    <div class="section-eyebrow">03</div>
+    <h2><span class="en">Quick Start</span><span class="zh">快速開始</span></h2>
+    <div class="step-list">
+      <div class="step">
+        <h4><span class="en">Build</span><span class="zh">建置</span></h4>
+        <p><span class="en">Double-click <code>build.bat</code> to compile</span><span class="zh">雙擊 <code>build.bat</code> 編譯</span></p>
+      </div>
+      <div class="step">
+        <h4><span class="en">Run</span><span class="zh">執行</span></h4>
+        <p><span class="en">Launch <code>GitDiffViewer.exe</code></span><span class="zh">執行 <code>GitDiffViewer.exe</code></span></p>
+      </div>
+      <div class="step">
+        <h4><span class="en">Use</span><span class="zh">使用</span></h4>
+        <p><span class="en">Paste git diff output and click <strong>Parse diff</strong>, or drag a .diff file onto the window</span><span class="zh">貼上 git diff 輸出按 <strong>Parse diff</strong>，或將 .diff 檔拖入視窗</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Build -->
+  <section id="build">
+    <div class="section-eyebrow">04</div>
+    <h2><span class="en">Build Requirements</span><span class="zh">建置需求</span></h2>
+    <table>
+      <tr><th><span class="en">Requirement</span><span class="zh">需求</span></th><th><span class="en">Details</span><span class="zh">詳情</span></th></tr>
+      <tr><td>OS</td><td>Windows 10 / 11</td></tr>
+      <tr><td>Compiler</td><td>Visual Studio 2019 or 2022</td></tr>
+      <tr><td><span class="en">Dependencies</span><span class="zh">相依</span></td><td><span class="en">None -- pure Win32 API</span><span class="zh">無 -- 純 Win32 API</span></td></tr>
+    </table>
+    <div class="callout tip">
+      <span class="en"><strong>Tip:</strong> Use <code>build.bat</code> for automatic VS detection. It checks 2019/2022, BuildTools/Community paths.</span>
+      <span class="zh"><strong>提示：</strong>使用 <code>build.bat</code> 自動偵測 VS 路徑，支援 2019/2022 及 BuildTools/Community。</span>
+    </div>
+    <span class="pre-label">Manual build</span>
+    <pre><code>cl /W3 /O2 /D_CRT_SECURE_NO_WARNINGS main.c GitDiffViewer.res /Fe:GitDiffViewer.exe /link user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib</code></pre>
+  </section>
+
+  <!-- How It Works -->
+  <section id="how">
+    <div class="section-eyebrow">05</div>
+    <h2><span class="en">How It Works</span><span class="zh">運作原理</span></h2>
+    <div class="step-list">
+      <div class="step">
+        <h4><span class="en">Input</span><span class="zh">輸入</span></h4>
+        <p><span class="en">User pastes unified diff text or drags a file</span><span class="zh">使用者貼上 unified diff 或拖入檔案</span></p>
+      </div>
+      <div class="step">
+        <h4><span class="en">Parse</span><span class="zh">解析</span></h4>
+        <p><span class="en">Identifies file headers, hunk headers, context, additions, deletions</span><span class="zh">辨識檔案標頭、hunk 標頭、上下文、新增、刪除行</span></p>
+      </div>
+      <div class="step">
+        <h4><span class="en">Align</span><span class="zh">對齊</span></h4>
+        <p><span class="en">Pairs deletions and additions; pads shorter runs with grey lines</span><span class="zh">配對刪除與新增行，較短方以灰色行補齊</span></p>
+      </div>
+      <div class="step">
+        <h4><span class="en">Render</span><span class="zh">繪製</span></h4>
+        <p><span class="en">Custom window class paints both columns with GDI double-buffering</span><span class="zh">自訂視窗類別以 GDI 雙緩衝繪製兩欄</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- License -->
+  <section id="license">
+    <div class="section-eyebrow">06</div>
+    <h2><span class="en">License</span><span class="zh">授權</span></h2>
+    <p>MIT</p>
+  </section>
+
+</div>
+
+<!-- Twinkle -->
+<a class="twinkle" href="#overview">Git Diff Viewer</a>
+
+<script>
+const STORAGE_KEY = 'gitdiffviewer';
+const themes = ['midnight','dracula','nord','paper','solarized','latte'];
+let themeIdx = 0;
+
+function setLang(lang) {
+  document.body.dataset.lang = lang;
+  document.getElementById('btn-en').classList.toggle('active', lang==='en');
+  document.getElementById('btn-zh').classList.toggle('active', lang==='zh');
+  localStorage.setItem(STORAGE_KEY+'_lang', lang);
+}
+function cycleTheme() {
+  themeIdx = (themeIdx + 1) % themes.length;
+  document.body.dataset.theme = themes[themeIdx];
+  localStorage.setItem(STORAGE_KEY+'_theme', themes[themeIdx]);
+}
+
+// Restore preferences
+(function() {
+  const lang = localStorage.getItem(STORAGE_KEY+'_lang') || 'en';
+  const theme = localStorage.getItem(STORAGE_KEY+'_theme') || 'midnight';
+  setLang(lang);
+  themeIdx = themes.indexOf(theme); if (themeIdx < 0) themeIdx = 0;
+  document.body.dataset.theme = themes[themeIdx];
+})();
+
+// Sidebar active tracking
+const sections = document.querySelectorAll('section, .hero');
+const navLinks = document.querySelectorAll('.sidebar a');
+const observer = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (e.isIntersecting) {
+      navLinks.forEach(a => a.classList.remove('active'));
+      const link = document.querySelector('.sidebar a[href="#'+e.target.id+'"]');
+      if (link) link.classList.add('active');
+    }
+  });
+}, { threshold: 0.3 });
+sections.forEach(s => { if (s.id) observer.observe(s); });
+</script>
+</body>
+</html>
