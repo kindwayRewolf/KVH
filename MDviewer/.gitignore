@@ -1,0 +1,7 @@
+# Build artifacts
+MDviewer.exe
+*.obj
+*.pdb
+*.ilk
+*.res
+build/
