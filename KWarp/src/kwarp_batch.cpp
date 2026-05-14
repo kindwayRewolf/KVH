@@ -855,6 +855,40 @@ void kwarp_process_eslock(const wchar_t *path, const char *password, bool inplac
 
 /* -- Process ESLock Encrypt ---------------------------------- */
 
+static void eslock_lock_dir(const wchar_t *path, const wchar_t *outDir,
+                            const char *password, u32 blockSize, bool inplace) {
+    LogMsg(L"ES Locking folder%s: %s", inplace ? L" (in-place)" : L"", path);
+
+    wchar_t search[MAX_PATH];
+    swprintf(search, MAX_PATH, L"%s\\*", path);
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW(search, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            wchar_t filePath[MAX_PATH];
+            swprintf(filePath, MAX_PATH, L"%s\\%s", path, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                wchar_t subOut[MAX_PATH];
+                if (!inplace) {
+                    swprintf(subOut, MAX_PATH, L"%s\\%s", outDir, fd.cFileName);
+                    CreateDirectoryW(subOut, NULL);
+                } else {
+                    wcscpy(subOut, filePath);
+                }
+                eslock_lock_dir(filePath, subOut, password, blockSize, inplace);
+                continue;
+            }
+            const wchar_t *fext = wcsrchr(fd.cFileName, L'.');
+            if (fext && _wcsicmp(fext, L".eslock") == 0) continue;
+
+            LogMsg(L"  Locking: %s", fd.cFileName);
+            kwarp_lock_eslock(filePath, outDir, password, blockSize, inplace);
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+}
+
 void kwarp_process_eslock_enc(const wchar_t *path, const char *password,
                               u32 blockSize, bool inplace) {
     DWORD attr = GetFileAttributesW(path);
@@ -863,36 +897,20 @@ void kwarp_process_eslock_enc(const wchar_t *path, const char *password,
     if (attr & FILE_ATTRIBUTE_DIRECTORY) {
         wchar_t outDir[MAX_PATH];
         if (!inplace) {
-            swprintf(outDir, MAX_PATH, L"%s\\locked", path);
+            swprintf(outDir, MAX_PATH, L"%s_lock", path);
+            if (GetFileAttributesW(outDir) != INVALID_FILE_ATTRIBUTES) {
+                for (int n = 1; n <= 99; n++) {
+                    swprintf(outDir, MAX_PATH, L"%s_lock_%02d", path, n);
+                    if (GetFileAttributesW(outDir) == INVALID_FILE_ATTRIBUTES) break;
+                }
+            }
             CreateDirectoryW(outDir, NULL);
         } else {
             wcscpy(outDir, path);
         }
 
-        LogMsg(L"ES Locking folder%s: %s", inplace ? L" (in-place)" : L"", path);
-
-        wchar_t search[MAX_PATH];
-        swprintf(search, MAX_PATH, L"%s\\*", path);
-        WIN32_FIND_DATAW fd;
-        HANDLE hFind = FindFirstFileW(search, &fd);
-        if (hFind != INVALID_HANDLE_VALUE) {
-            do {
-                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-                wchar_t filePath[MAX_PATH];
-                swprintf(filePath, MAX_PATH, L"%s\\%s", path, fd.cFileName);
-                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                    kwarp_process_eslock_enc(filePath, password, blockSize, inplace);
-                    continue;
-                }
-                const wchar_t *fext = wcsrchr(fd.cFileName, L'.');
-                if (fext && _wcsicmp(fext, L".eslock") == 0) continue;
-
-                LogMsg(L"  Locking: %s", fd.cFileName);
-                kwarp_lock_eslock(filePath, outDir, password, blockSize, inplace);
-            } while (FindNextFileW(hFind, &fd));
-            FindClose(hFind);
-        }
-        LogMsg(L"Done.");
+        eslock_lock_dir(path, outDir, password, blockSize, inplace);
+        LogMsg(L"Done.%s", inplace ? L"" : outDir);
     } else {
         wchar_t dir[MAX_PATH];
         wcscpy(dir, path);
