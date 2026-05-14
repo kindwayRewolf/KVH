@@ -1,0 +1,6 @@
+# Build artifacts
+GitDiffViewer.exe
+*.obj
+*.pdb
+*.ilk
+build/
