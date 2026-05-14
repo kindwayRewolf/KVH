@@ -1,0 +1,14 @@
+# Build artifacts
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.res
+*.lib
+*.exp
+build/
+
+# Test output
+TestWarp/
+test/out/
+test/out_*/
