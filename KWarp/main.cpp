@@ -26,6 +26,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <shlwapi.h>
+#include <shobjidl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "ole32.lib")
 
 /* -- Constants ----------------------------------------------- */
 
@@ -1090,6 +1092,13 @@ static bool LockEslock(const wchar_t *inputPath, const wchar_t *outputDir,
         else swprintf(outPath, MAX_PATH, L"%s.eslock", tsName);
     } else {
         swprintf(outPath, MAX_PATH, L"%s\\%s.eslock", outputDir, tsName);
+        /* Dedup: if file already exists, append counter */
+        if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES) {
+            for (int n = 1; n <= 999; n++) {
+                swprintf(outPath, MAX_PATH, L"%s\\%s_%d.eslock", outputDir, tsName, n);
+                if (GetFileAttributesW(outPath) == INVALID_FILE_ATTRIBUTES) break;
+            }
+        }
     }
 
     /* Write output: encrypted data + footer */
@@ -1244,16 +1253,20 @@ static void ProcessWarp(const wchar_t *path, const char *password, int kdf, u32 
     }
 }
 
-static void ProcessUnwarp(const wchar_t *path, const char *password) {
+static void ProcessUnwarp(const wchar_t *path, const char *password, bool inplace) {
     DWORD attr = GetFileAttributesW(path);
     if (attr == INVALID_FILE_ATTRIBUTES) return;
 
     if (attr & FILE_ATTRIBUTE_DIRECTORY) {
         wchar_t outDir[MAX_PATH];
-        swprintf(outDir, MAX_PATH, L"%s\\unwarped", path);
-        CreateDirectoryW(outDir, NULL);
+        if (!inplace) {
+            swprintf(outDir, MAX_PATH, L"%s\\unwarped", path);
+            CreateDirectoryW(outDir, NULL);
+        } else {
+            wcscpy(outDir, path);
+        }
 
-        LogMsg(L"Unwarping folder: %s", path);
+        LogMsg(L"Unwarping folder%s: %s", inplace ? L" (in-place)" : L"", path);
 
         wchar_t search[MAX_PATH];
         swprintf(search, MAX_PATH, L"%s\\*.ks", path);
@@ -1269,14 +1282,14 @@ static void ProcessUnwarp(const wchar_t *path, const char *password) {
             } while (FindNextFileW(hFind, &fd));
             FindClose(hFind);
         }
-        LogMsg(L"Done. Output: %s", outDir);
+        LogMsg(L"Done.%s", inplace ? L"" : outDir);
     } else {
         wchar_t dir[MAX_PATH];
         wcscpy(dir, path);
         wchar_t *lastSlash = wcsrchr(dir, L'\\');
         if (lastSlash) *lastSlash = L'\0';
 
-        LogMsg(L"Unwarping file: %s", wcsrchr(path, L'\\') + 1);
+        LogMsg(L"Unwarping file%s: %s", inplace ? L" (in-place)" : L"", wcsrchr(path, L'\\') + 1);
         UnwarpFile(path, dir, password);
     }
 }
@@ -1422,32 +1435,31 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
         case IDC_BTN_BROWSE: {
-            wchar_t pathBuf[4096] = { 0 };
-            OPENFILENAMEW ofn = { sizeof(ofn) };
-            ofn.hwndOwner = hWnd;
-            ofn.lpstrFilter = L"All Files\0*.*\0KWarp Files\0*.ks\0ESLock Files\0*.eslock\0";
-            ofn.lpstrFile = pathBuf;
-            ofn.nMaxFile = 4096;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
-            if (GetOpenFileNameW(&ofn)) {
-                g_dropPaths.clear();
-                /* Multi-select: dir\0file1\0file2\0\0 */
-                if (pathBuf[ofn.nFileOffset - 1] == L'\0') {
-                    std::wstring dir = pathBuf;
-                    wchar_t *p = pathBuf + ofn.nFileOffset;
-                    while (*p) {
-                        wchar_t full[MAX_PATH];
-                        swprintf(full, MAX_PATH, L"%s\\%s", dir.c_str(), p);
-                        g_dropPaths.push_back(full);
-                        p += wcslen(p) + 1;
+            CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+            IFileOpenDialog *pDlg = NULL;
+            HRESULT hr = CoCreateInstance(__uuidof(FileOpenDialog), NULL, CLSCTX_ALL,
+                                          IID_PPV_ARGS(&pDlg));
+            if (SUCCEEDED(hr)) {
+                DWORD opts = 0;
+                pDlg->GetOptions(&opts);
+                pDlg->SetOptions(opts | FOS_PICKFOLDERS);
+                pDlg->SetTitle(L"Select Folder");
+                if (SUCCEEDED(pDlg->Show(hWnd))) {
+                    IShellItem *pItem = NULL;
+                    if (SUCCEEDED(pDlg->GetResult(&pItem))) {
+                        PWSTR pPath = NULL;
+                        if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pPath))) {
+                            g_dropPaths.clear();
+                            g_dropPaths.push_back(pPath);
+                            SetWindowTextW(g_hLabelDrop, pPath);
+                            CoTaskMemFree(pPath);
+                        }
+                        pItem->Release();
                     }
-                } else {
-                    g_dropPaths.push_back(pathBuf);
                 }
-                wchar_t label[256];
-                swprintf(label, 256, L"%zu file(s) selected", g_dropPaths.size());
-                SetWindowTextW(g_hLabelDrop, g_dropPaths.size() == 1 ? g_dropPaths[0].c_str() : label);
+                pDlg->Release();
             }
+            CoUninitialize();
             return 0;
         }
         case IDC_BTN_WARP:
@@ -1480,7 +1492,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (LOWORD(wParam) == IDC_BTN_WARP) {
                     ProcessWarp(g_dropPaths[i].c_str(), pw.c_str(), kdf, encSize, inplace);
                 } else if (LOWORD(wParam) == IDC_BTN_UNWARP) {
-                    ProcessUnwarp(g_dropPaths[i].c_str(), pw.c_str());
+                    ProcessUnwarp(g_dropPaths[i].c_str(), pw.c_str(), inplace);
                 } else if (LOWORD(wParam) == IDC_BTN_ESLOCK_ENC) {
                     ProcessEslockEnc(g_dropPaths[i].c_str(), pw.c_str(), encSize, inplace);
                 } else {
@@ -1656,7 +1668,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdLine, int cmdSho
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 100, 30, g_hWnd, (HMENU)(UINT_PTR)IDC_BTN_ESLOCK, hInst, NULL);
 
-    g_hBtnBrowse = CreateWindowExW(0, L"BUTTON", L"Browse...",
+    g_hBtnBrowse = CreateWindowExW(0, L"BUTTON", L"Folder",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 100, 30, g_hWnd, (HMENU)(UINT_PTR)IDC_BTN_BROWSE, hInst, NULL);
 

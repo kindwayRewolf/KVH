@@ -1274,6 +1274,13 @@ bool kwarp_lock_eslock(const wchar_t *inputPath, const wchar_t *outputDir,
         else swprintf(outPath, MAX_PATH, L"%s.eslock", tsName);
     } else {
         swprintf(outPath, MAX_PATH, L"%s\\%s.eslock", outputDir, tsName);
+        /* Dedup: if file already exists, append counter */
+        if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES) {
+            for (int n = 1; n <= 999; n++) {
+                swprintf(outPath, MAX_PATH, L"%s\\%s_%d.eslock", outputDir, tsName, n);
+                if (GetFileAttributesW(outPath) == INVALID_FILE_ATTRIBUTES) break;
+            }
+        }
     }
 
     /* Write output */

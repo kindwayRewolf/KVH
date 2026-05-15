@@ -804,6 +804,202 @@ foreach ($tf in $compTailFiles) {
 }
 
 # =============================================
+# GROUP 21: ESLock folder lock/unlock roundtrip (with subfolders)
+# =============================================
+Write-Host "`n--- Group 21: ESLock folder lock/unlock ---" -ForegroundColor Cyan
+
+# --- 21a: Flat folder (no subfolders) ---
+$esDir = "$outDir\eslock_flat"
+Clean-Dir $esDir
+Make-TestFile "$esDir\a.txt" 200 "text"
+Make-TestFile "$esDir\b.bin" 5000 "random"
+Make-TestFile "$esDir\c.dat" 80000 "random"
+
+$esOrigHashes = @{}
+Get-ChildItem $esDir -File | ForEach-Object {
+    $esOrigHashes[$_.Name] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+}
+
+& $cli eslock $esDir -p "flat21a" --size 1024 2>&1 | Out-Null
+$lockDir = Get-ChildItem "$outDir" -Directory -Filter "eslock_flat_lock*" | Select-Object -First 1
+if ($lockDir) {
+    $esFiles = Get-ChildItem $lockDir.FullName -Filter "*.eslock" -Recurse
+    if ($esFiles.Count -ge 3) {
+        & $cli unlock $lockDir.FullName -p "flat21a" 2>&1 | Out-Null
+        $unlockDir = Get-ChildItem "$outDir" -Directory -Filter "eslock_flat_lock*_unlock*" |
+            Where-Object { $_.Name -match "_unlock" } | Select-Object -First 1
+        if (-not $unlockDir) {
+            $unlockDir = Get-ChildItem (Split-Path $lockDir.FullName) -Directory -Filter "*_unlock*" | Select-Object -First 1
+        }
+        if ($unlockDir) {
+            $allOk = $true
+            foreach ($kv in $esOrigHashes.GetEnumerator()) {
+                $restored = Get-ChildItem $unlockDir.FullName -Recurse -File -Filter $kv.Key | Select-Object -First 1
+                if ($restored) {
+                    $h = (Get-FileHash $restored.FullName -Algorithm SHA256).Hash
+                    if ($h -ne $kv.Value) { $allOk = $false }
+                } else { $allOk = $false }
+            }
+            if ($allOk) { Write-Result "21a flat folder lock/unlock" "PASS" }
+            else { Write-Result "21a flat folder lock/unlock" "hash mismatch" }
+        } else { Write-Result "21a flat folder lock/unlock" "unlock dir not found" }
+    } else { Write-Result "21a flat folder lock/unlock" "lock produced $($esFiles.Count) files" }
+} else { Write-Result "21a flat folder lock/unlock" "lock dir not created" }
+
+# --- 21b: Nested subfolders ---
+$esNest = "$outDir\eslock_nested"
+Clean-Dir $esNest
+Make-TestFile "$esNest\root.txt" 300 "text"
+Make-TestFile "$esNest\sub1\file1.bin" 4096 "random"
+Make-TestFile "$esNest\sub1\file2.txt" 1500 "text"
+Make-TestFile "$esNest\sub1\deep\deep1.dat" 10000 "random"
+Make-TestFile "$esNest\sub2\alpha.bin" 8000 "random"
+$esNestAbs = (Resolve-Path $esNest).Path
+
+$esNestHashes = @{}
+Get-ChildItem $esNest -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($esNestAbs.Length + 1)
+    $esNestHashes[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+}
+
+& $cli eslock $esNest -p "nest21b" --size 1024 2>&1 | Out-Null
+$lockNest = Get-ChildItem "$outDir" -Directory -Filter "eslock_nested_lock*" | Select-Object -First 1
+if ($lockNest) {
+    $esFiles = Get-ChildItem $lockNest.FullName -Filter "*.eslock" -Recurse
+    if ($esFiles.Count -ge 5) {
+        # Verify subfolder structure exists in locked output
+        $subDirs = Get-ChildItem $lockNest.FullName -Directory -Recurse
+        $hasStruct = ($subDirs | Where-Object { $_.Name -eq "sub1" }) -and
+                     ($subDirs | Where-Object { $_.Name -eq "sub2" }) -and
+                     ($subDirs | Where-Object { $_.Name -eq "deep" })
+        if (-not $hasStruct) {
+            Write-Result "21b nested struct preserved" "subfolder structure lost"
+        } else {
+            Write-Result "21b nested struct preserved" "PASS"
+        }
+
+        & $cli unlock $lockNest.FullName -p "nest21b" 2>&1 | Out-Null
+        $unlockNest = Get-ChildItem (Split-Path $lockNest.FullName) -Directory -Filter "$($lockNest.Name)_unlock*" |
+            Select-Object -First 1
+        if ($unlockNest) {
+            $allOk = $true
+            foreach ($kv in $esNestHashes.GetEnumerator()) {
+                $target = Join-Path $unlockNest.FullName $kv.Key
+                if (Test-Path $target) {
+                    $h = (Get-FileHash $target -Algorithm SHA256).Hash
+                    if ($h -ne $kv.Value) { $allOk = $false }
+                } else { $allOk = $false }
+            }
+            if ($allOk) { Write-Result "21b nested lock/unlock roundtrip" "PASS" }
+            else { Write-Result "21b nested lock/unlock roundtrip" "hash mismatch" }
+        } else { Write-Result "21b nested lock/unlock roundtrip" "unlock dir not found" }
+    } else { Write-Result "21b nested struct preserved" "lock produced $($esFiles.Count) files"; Write-Result "21b nested lock/unlock roundtrip" "skipped" }
+} else { Write-Result "21b nested struct preserved" "lock dir not created"; Write-Result "21b nested lock/unlock roundtrip" "skipped" }
+
+# --- 21c: Nested subfolders with password ---
+$esPw = "$outDir\eslock_pw"
+Clean-Dir $esPw
+Make-TestFile "$esPw\secret.txt" 512 "text"
+Make-TestFile "$esPw\data\payload.bin" 20000 "random"
+Make-TestFile "$esPw\data\inner\core.dat" 50000 "random"
+
+$esPwAbs = (Resolve-Path $esPw).Path
+$esPwHashes = @{}
+Get-ChildItem $esPw -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($esPwAbs.Length + 1)
+    $esPwHashes[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+}
+
+& $cli eslock $esPw -p "MySecret#42" --size 2048 2>&1 | Out-Null
+$lockPw = Get-ChildItem "$outDir" -Directory -Filter "eslock_pw_lock*" | Select-Object -First 1
+if ($lockPw) {
+    $esFiles = Get-ChildItem $lockPw.FullName -Filter "*.eslock" -Recurse
+    if ($esFiles.Count -ge 3) {
+        & $cli unlock $lockPw.FullName -p "MySecret#42" 2>&1 | Out-Null
+        $unlockPw = Get-ChildItem (Split-Path $lockPw.FullName) -Directory -Filter "$($lockPw.Name)_unlock*" |
+            Select-Object -First 1
+        if ($unlockPw) {
+            $allOk = $true
+            foreach ($kv in $esPwHashes.GetEnumerator()) {
+                $target = Join-Path $unlockPw.FullName $kv.Key
+                if (Test-Path $target) {
+                    $h = (Get-FileHash $target -Algorithm SHA256).Hash
+                    if ($h -ne $kv.Value) { $allOk = $false }
+                } else { $allOk = $false }
+            }
+            if ($allOk) { Write-Result "21c nested pw lock/unlock" "PASS" }
+            else { Write-Result "21c nested pw lock/unlock" "hash mismatch" }
+        } else { Write-Result "21c nested pw lock/unlock" "unlock dir not found" }
+    } else { Write-Result "21c nested pw lock/unlock" "lock produced $($esFiles.Count) files" }
+} else { Write-Result "21c nested pw lock/unlock" "lock dir not created" }
+
+# --- 21d: Wrong password should fail to decrypt correctly ---
+if ($lockPw) {
+    & $cli unlock $lockPw.FullName -p "WrongPassword" 2>&1 | Out-Null
+    $unlockWrong = Get-ChildItem (Split-Path $lockPw.FullName) -Directory -Filter "$($lockPw.Name)_unlock*" |
+        Where-Object { $_.FullName -ne $unlockPw.FullName } |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($unlockWrong) {
+        $anyMatch = $false
+        foreach ($kv in $esPwHashes.GetEnumerator()) {
+            $target = Join-Path $unlockWrong.FullName $kv.Key
+            if (Test-Path $target) {
+                $h = (Get-FileHash $target -Algorithm SHA256).Hash
+                if ($h -eq $kv.Value) { $anyMatch = $true }
+            }
+        }
+        if (-not $anyMatch) { Write-Result "21d wrong pw produces garbage" "PASS" }
+        else { Write-Result "21d wrong pw produces garbage" "decrypted to original!" }
+    } else { Write-Result "21d wrong pw produces garbage" "PASS" }
+}
+
+# --- 21e: In-place lock then in-place unlock ---
+$esIp = "$outDir\eslock_inplace"
+Clean-Dir $esIp
+Make-TestFile "$esIp\ip1.txt" 1000 "text"
+Make-TestFile "$esIp\sub\ip2.bin" 8000 "random"
+
+$esIpAbs = (Resolve-Path $esIp).Path
+$esIpHashes = @{}
+Get-ChildItem $esIp -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($esIpAbs.Length + 1)
+    $esIpHashes[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+}
+
+& $cli eslock $esIp -p "InPlace!" --size 512 --inplace 2>&1 | Out-Null
+# After in-place lock, originals are gone, .eslock files are there
+$esLocked = Get-ChildItem $esIp -Filter "*.eslock" -Recurse
+if ($esLocked.Count -ge 2) {
+    & $cli unlock $esIp -p "InPlace!" --inplace 2>&1 | Out-Null
+    $allOk = $true
+    foreach ($kv in $esIpHashes.GetEnumerator()) {
+        $target = Join-Path $esIp $kv.Key
+        if (Test-Path $target) {
+            $h = (Get-FileHash $target -Algorithm SHA256).Hash
+            if ($h -ne $kv.Value) { $allOk = $false }
+        } else { $allOk = $false }
+    }
+    if ($allOk) { Write-Result "21e in-place lock/unlock" "PASS" }
+    else { Write-Result "21e in-place lock/unlock" "hash mismatch" }
+} else { Write-Result "21e in-place lock/unlock" "in-place lock produced $($esLocked.Count) files" }
+
+# --- 21f: Single file lock/unlock ---
+$esSingle = "$outDir\eslock_single"
+Clean-Dir $esSingle
+Make-TestFile "$esSingle\alone.bin" 12345 "random"
+$singleHash = (Get-FileHash "$esSingle\alone.bin" -Algorithm SHA256).Hash
+
+& $cli eslock "$esSingle\alone.bin" -p "Single" --size 1024 2>&1 | Out-Null
+$esFile = Get-ChildItem $esSingle -Filter "*.eslock" | Select-Object -First 1
+if ($esFile) {
+    & $cli unlock $esFile.FullName -p "Single" 2>&1 | Out-Null
+    $restored = Get-ChildItem $esSingle -File | Where-Object { $_.Extension -ne ".eslock" } | Select-Object -First 1
+    if ($restored -and (Get-FileHash $restored.FullName -Algorithm SHA256).Hash -eq $singleHash) {
+        Write-Result "21f single file lock/unlock" "PASS"
+    } else { Write-Result "21f single file lock/unlock" "hash mismatch" }
+} else { Write-Result "21f single file lock/unlock" "no .eslock created" }
+
+# =============================================
 # SUMMARY
 # =============================================
 $elapsed = (Get-Date) - $startTime
